@@ -1,0 +1,13 @@
+imagem,densidade,celulas,gabarito_inteiras
+baixa_1.png,baixa,20,6
+baixa_2.png,baixa,20,7
+baixa_3.png,baixa,20,7
+media_1.png,media,60,36
+media_2.png,media,60,32
+media_3.png,media,60,34
+alta_1.png,alta,150,109
+alta_2.png,alta,150,111
+alta_3.png,alta,150,102
+muito_alta_1.png,muito_alta,300,238
+muito_alta_2.png,muito_alta,300,241
+muito_alta_3.png,muito_alta,300,230
