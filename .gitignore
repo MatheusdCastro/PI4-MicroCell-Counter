@@ -1,6 +1,3 @@
-*.i
-*.ii
-*.gpu
-*.ptx
-*.cubin
-*.fatbin
+*.o
+contar_celulas
+dados/escala/

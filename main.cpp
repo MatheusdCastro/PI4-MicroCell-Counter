@@ -1,45 +1,184 @@
+// main.cpp — contar_celulas
+//
+// Uso: contar_celulas <imagem> [pasta_saida] [--gt N] [--resumo arquivo.csv]
+//                     [--janela N] [--c N] [--escala LARGURA]
+//
+// 1. Segmenta a imagem na GPU e na CPU (processamento.cu) e compara as máscaras.
+// 2. Conta as células e mede as áreas com OpenCV (componentes conectados).
+// 3. Salva a máscara, a imagem com as células marcadas e um CSV com as áreas.
+
 #include "processamento.h"
+
 #include <opencv2/imgcodecs.hpp>
+#include <opencv2/imgproc.hpp>
 
 #include <filesystem>
+#include <fstream>
 #include <iostream>
-#include <stdexcept>
 #include <string>
+#include <vector>
 
 namespace fs = std::filesystem;
 
-void salvar(const fs::path& arquivo, const cv::Mat& imagem) {
-    if (!cv::imwrite(arquivo.string(), imagem))
-        throw std::runtime_error("Erro ao salvar " + arquivo.string());
-}
+const int REPETICOES = 10;           // execuções para tirar a média de tempo
+const double AREA_MINIMA = 0.001;    // componentes menores que 0,1% da imagem são ruído
+
+struct Celula {
+    int rotulo, area;
+    cv::Point2d centro;
+    bool tocaBorda;  // célula cortada pela borda da imagem
+};
 
 int main(int argc, char** argv) try {
-    if (argc != 4) {
-        std::cerr << "Uso: contar_celulas imagem pasta_saida limiar\n";
+    if (argc < 2) {
+        std::cerr << "Uso: contar_celulas <imagem> [pasta_saida] [--gt N] [--resumo arquivo.csv]"
+                     " [--janela N] [--c N] [--escala LARGURA]\n";
         return 1;
     }
 
-    const std::string argumento = argv[3];
-    std::size_t fim = 0;
-    const int limiar = std::stoi(argumento, &fim);
-    if (fim != argumento.size() || limiar < 0 || limiar > 255)
-        throw std::invalid_argument("O limiar deve ser um inteiro de 0 a 255.");
+    // ---------------------------------------------------------------- argumentos
+    fs::path arquivoImagem = argv[1];
+    fs::path pasta = fs::path("resultados") / arquivoImagem.stem();
+    std::string arquivoResumo;
+    int gabarito = -1;
+    int escala = 0;  // > 0: redimensiona a imagem para essa largura (teste de desempenho)
+    Parametros p;
+    for (int i = 2; i < argc; i++) {
+        std::string a = argv[i];
+        if (a == "--gt" && i + 1 < argc) gabarito = std::stoi(argv[++i]);
+        else if (a == "--resumo" && i + 1 < argc) arquivoResumo = argv[++i];
+        else if (a == "--janela" && i + 1 < argc) p.janela = std::stoi(argv[++i]) | 1;  // força ímpar
+        else if (a == "--c" && i + 1 < argc) p.C = std::stoi(argv[++i]);
+        else if (a == "--escala" && i + 1 < argc) escala = std::stoi(argv[++i]);
+        else pasta = a;
+    }
 
-    const cv::Mat cinza = cv::imread(argv[1], cv::IMREAD_GRAYSCALE);
-    if (cinza.empty())
-        throw std::runtime_error("Erro ao abrir a imagem.");
-
-    cv::Mat mascara;
-    limiarizarCUDA(cinza, mascara, limiar);
-
-    const fs::path pasta = argv[2];
+    cv::Mat imagem = cv::imread(arquivoImagem.string(), cv::IMREAD_COLOR);
+    if (imagem.empty()) throw std::runtime_error("Erro ao abrir a imagem " + arquivoImagem.string());
+    if (escala > 0)
+        cv::resize(imagem, imagem, cv::Size(escala, escala * imagem.rows / imagem.cols));
     fs::create_directories(pasta);
-    salvar(pasta / "cinza.png", cinza);
-    salvar(pasta / "mascara_binaria.png", mascara);
+    std::cout << "Imagem: " << arquivoImagem.filename().string() << " (" << imagem.cols << "x"
+              << imagem.rows << ")\n";
 
-    std::cout << "Limiar " << limiar << ". Imagens salvas em " << pasta << '\n';
+    // ---------------------------------------------------------------- segmentação
+    Tempos tCPU, tGPU, t;
+    cv::Mat mascaraCPU, mascaraGPU;
+
+    for (int k = 0; k < REPETICOES; k++) {
+        mascaraCPU = segmentarCPU(imagem, p, t);
+        tCPU.cinza += t.cinza / REPETICOES;
+        tCPU.suavizacao += t.suavizacao / REPETICOES;
+        tCPU.limiar += t.limiar / REPETICOES;
+        tCPU.morfologia += t.morfologia / REPETICOES;
+    }
+
+    std::string nomeGPU;
+    bool temGPU = gpuDisponivel(nomeGPU);
+    long long pixelsDiferentes = -1;
+    if (temGPU) {
+        segmentarGPU(imagem, p, t);  // aquecimento: a 1ª chamada inicializa a GPU
+        for (int k = 0; k < REPETICOES; k++) {
+            mascaraGPU = segmentarGPU(imagem, p, t);
+            tGPU.transferencia += t.transferencia / REPETICOES;
+            tGPU.cinza += t.cinza / REPETICOES;
+            tGPU.suavizacao += t.suavizacao / REPETICOES;
+            tGPU.limiar += t.limiar / REPETICOES;
+            tGPU.morfologia += t.morfologia / REPETICOES;
+        }
+        pixelsDiferentes = cv::countNonZero(mascaraCPU != mascaraGPU);
+    } else {
+        std::cout << "Aviso: nenhuma GPU CUDA encontrada; usando so a versao CPU.\n";
+    }
+    cv::Mat mascara = temGPU ? mascaraGPU : mascaraCPU;
+
+    // ---------------------------------------------------------------- contagem (OpenCV)
+    cv::Mat rotulos, stats, centros;
+    int n = cv::connectedComponentsWithStats(mascara, rotulos, stats, centros, 4);
+    int areaMinima = (int)(AREA_MINIMA * imagem.total());
+
+    std::vector<Celula> celulas;
+    for (int i = 1; i < n; i++) {  // rótulo 0 = fundo
+        int x = stats.at<int>(i, cv::CC_STAT_LEFT), y = stats.at<int>(i, cv::CC_STAT_TOP);
+        int w = stats.at<int>(i, cv::CC_STAT_WIDTH), h = stats.at<int>(i, cv::CC_STAT_HEIGHT);
+        int area = stats.at<int>(i, cv::CC_STAT_AREA);
+        if (area < areaMinima) continue;
+        bool borda = x == 0 || y == 0 || x + w == imagem.cols || y + h == imagem.rows;
+        celulas.push_back({i, area, {centros.at<double>(i, 0), centros.at<double>(i, 1)}, borda});
+    }
+    int internas = 0;
+    double somaAreas = 0;
+    for (const Celula& c : celulas)
+        if (!c.tocaBorda) { internas++; somaAreas += c.area; }
+    double areaMedia = internas ? somaAreas / internas : 0;
+
+    // ---------------------------------------------------------------- imagens e CSV
+    // Sobreposição: células inteiras em verde (numeradas), as da borda em vermelho.
+    cv::Mat cores = imagem.clone();
+    for (const Celula& c : celulas)
+        cores.setTo(c.tocaBorda ? cv::Scalar(60, 60, 230) : cv::Scalar(80, 200, 80), rotulos == c.rotulo);
+    cv::Mat sobreposicao;
+    cv::addWeighted(imagem, 0.6, cores, 0.4, 0, sobreposicao);
+    int numero = 0;
+    for (const Celula& c : celulas) {
+        std::vector<std::vector<cv::Point>> contornos;
+        cv::findContours(rotulos == c.rotulo, contornos, cv::RETR_EXTERNAL, cv::CHAIN_APPROX_SIMPLE);
+        cv::drawContours(sobreposicao, contornos, -1,
+                         c.tocaBorda ? cv::Scalar(0, 0, 200) : cv::Scalar(0, 130, 0), 2);
+        if (!c.tocaBorda)
+            cv::putText(sobreposicao, std::to_string(++numero), c.centro - cv::Point2d(8, -6),
+                        cv::FONT_HERSHEY_SIMPLEX, 0.6, cv::Scalar(0, 0, 0), 2);
+    }
+    cv::imwrite((pasta / "mascara.png").string(), mascara);
+    cv::imwrite((pasta / "sobreposicao.png").string(), sobreposicao);
+
+    std::ofstream csv(pasta / "celulas.csv");
+    csv << "celula,area_px,centro_x,centro_y,toca_borda\n";
+    for (size_t k = 0; k < celulas.size(); k++)
+        csv << k + 1 << ',' << celulas[k].area << ',' << celulas[k].centro.x << ','
+            << celulas[k].centro.y << ',' << celulas[k].tocaBorda << '\n';
+
+    // ---------------------------------------------------------------- relatório
+    std::cout << "Celulas inteiras: " << internas << " | cortadas pela borda: "
+              << celulas.size() - internas << " | total: " << celulas.size() << "\n";
+    std::cout << "Area media (inteiras): " << areaMedia << " px\n";
+    if (gabarito >= 0)
+        std::cout << "Gabarito: " << gabarito << " | erro: " << internas - gabarito << "\n";
+    std::cout << "CPU: " << tCPU.processamento() << " ms (cinza " << tCPU.cinza << ", gauss "
+              << tCPU.suavizacao << ", limiar " << tCPU.limiar << ", morfologia " << tCPU.morfologia << ")\n";
+    if (temGPU) {
+        std::cout << "GPU (" << nomeGPU << "): " << tGPU.processamento() << " ms + " << tGPU.transferencia
+                  << " ms de transferencia (cinza " << tGPU.cinza << ", gauss " << tGPU.suavizacao
+                  << ", limiar " << tGPU.limiar << ", morfologia " << tGPU.morfologia << ")\n";
+        std::cout << "Speedup: " << tCPU.processamento() / tGPU.processamento() << "x so processamento, "
+                  << tCPU.processamento() / tGPU.total() << "x com transferencias\n";
+        std::cout << "Pixels diferentes entre CPU e GPU: " << pixelsDiferentes
+                  << (pixelsDiferentes == 0 ? " (mascaras identicas)" : " (ATENCAO)") << "\n";
+    }
+    std::cout << "Resultados em " << pasta.string() << "\n";
+
+    // Uma linha por execução num CSV de resumo (usado pelos scripts de teste).
+    if (!arquivoResumo.empty()) {
+        bool novo = !fs::exists(arquivoResumo);
+        std::ofstream r(arquivoResumo, std::ios::app);
+        if (novo)
+            r << "imagem,largura,altura,total,inteiras,gabarito,area_media,"
+                 "cpu_cinza,cpu_gauss,cpu_limiar,cpu_morfo,cpu_total,"
+                 "gpu_cinza,gpu_gauss,gpu_limiar,gpu_morfo,gpu_proc,gpu_transf,gpu_total,pixels_diferentes\n";
+        r << arquivoImagem.filename().string() << ',' << imagem.cols << ',' << imagem.rows << ','
+          << celulas.size() << ',' << internas << ',' << (gabarito >= 0 ? std::to_string(gabarito) : "")
+          << ',' << areaMedia << ',' << tCPU.cinza << ',' << tCPU.suavizacao << ',' << tCPU.limiar << ','
+          << tCPU.morfologia << ',' << tCPU.processamento();
+        if (temGPU)
+            r << ',' << tGPU.cinza << ',' << tGPU.suavizacao << ',' << tGPU.limiar << ',' << tGPU.morfologia
+              << ',' << tGPU.processamento() << ',' << tGPU.transferencia << ',' << tGPU.total() << ','
+              << pixelsDiferentes;
+        else
+            r << ",,,,,,,,";
+        r << '\n';
+    }
     return 0;
-} catch (const std::exception& erro) {
-    std::cerr << erro.what() << '\n';
+} catch (const std::exception& e) {
+    std::cerr << "Erro: " << e.what() << '\n';
     return 1;
 }
