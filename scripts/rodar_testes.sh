@@ -28,11 +28,11 @@ echo "# Resultados"
 echo
 echo "## Imagens reais"
 echo
-echo "| Imagem | Resolução | Inteiras | Cortadas pela borda | Área média (px) |"
-echo "|---|---|---|---|---|"
-awk -F, 'NR>1 {printf "| %s | %sx%s | %s | %d | %.0f |\n", $1, $2, $3, $5, $4-$5, $7}' resultados/reais.csv
+echo "| Imagem | Resolução | Total | Inteiras | Cortadas pela borda | Área média (px) |"
+echo "|---|---|---|---|---|---|"
+awk -F, 'NR>1 {printf "| %s | %sx%s | %s | %s | %d | %.0f |\n", $1, $2, $3, $4, $5, $4-$5, $7}' resultados/reais.csv
 echo
-echo "## Validação com gabarito (imagens sintéticas)"
+echo "## Validação com gabarito de células inteiras (imagens sintéticas)"
 echo
 echo "| Densidade | Gabarito (média) | Contado (média) | Erro absoluto médio (%) |"
 echo "|---|---|---|---|"

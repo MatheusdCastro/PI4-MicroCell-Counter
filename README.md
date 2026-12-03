@@ -10,7 +10,7 @@ duas máscaras saem iguais.
 | Arquivo | Conteúdo |
 |---|---|
 | `main.cpp` | lê a imagem, chama a segmentação, conta as células (OpenCV), salva os resultados |
-| `processamento.cu` | kernels CUDA (cinza, gaussiano, limiar adaptativo, erosão/dilatação) e a versão CPU |
+| `processamento.cu` | kernels CUDA (cinza, mediana 15x15, limiar adaptativo, erosão/dilatação) e a versão CPU |
 | `processamento.h` | parâmetros e declarações das funções |
 | `Makefile` | compilação |
 | `scripts/rodar_testes.sh` | roda todos os testes e gera `resultados/tabelas.md` |
@@ -46,9 +46,9 @@ Saída no terminal (exemplo):
 
 ```
 Imagem: cebola_violeta.jpg (548x364)
-Celulas inteiras: 8 | cortadas pela borda: 21 | total: 29
+Total de celulas (inclui cortadas): 29 | inteiras: 8 | cortadas pela borda: 21
 Area media (inteiras): 6446.12 px
-CPU: 34.1 ms (cinza ..., gauss ..., limiar ..., morfologia ...)
+CPU: 34.1 ms (cinza ..., mediana ..., limiar ..., morfologia ...)
 GPU (NVIDIA ...): ... ms + ... ms de transferencia (...)
 Speedup: ...x so processamento, ...x com transferencias
 Pixels diferentes entre CPU e GPU: 0 (mascaras identicas)
@@ -57,7 +57,7 @@ Pixels diferentes entre CPU e GPU: 0 (mascaras identicas)
 Arquivos gerados em `resultados/<nome_da_imagem>/`:
 
 - `mascara.png`: células em branco
-- `sobreposicao.png`: imagem original com as células inteiras em verde (numeradas) e as cortadas pela borda em vermelho
+- `sobreposicao.png`: imagem original com as todas as células numeradas: inteiras em verde e cortadas pela borda em vermelho
 - `celulas.csv`: área e centro de cada célula
 
 ## Testes
@@ -74,3 +74,5 @@ shell (bash e awk), sem Python. As tabelas ficam em `resultados/tabelas.md`.
 As imagens sintéticas já vêm prontas. Elas foram criadas por
 `scripts/gerar_sinteticas.py` (Python com `opencv-python` e `numpy`), que só é
 necessário para gerar imagens novas.
+
+A contagem principal e a coluna `total` incluem células inteiras e cortadas. A numeração da sobreposição corresponde à coluna `celula` do CSV. O filtro de área mínima continua aplicado a ambas. A área média e `--gt` continuam considerando apenas as inteiras, conforme o gabarito sintético existente.

@@ -2,16 +2,16 @@
 
 ## Imagens reais
 
-| Imagem | Resolução | Inteiras | Cortadas pela borda | Área média (px) |
-|---|---|---|---|---|
-| cebola_azul_alongada.jpg | 960x640 | 6 | 18 | 22139 |
-| cebola_azul_nucleos.jpg | 1280x851 | 4 | 14 | 75930 |
-| cebola_bolhas_ar.jpg | 1250x798 | 13 | 13 | 17388 |
-| cebola_campo_circular.jpg | 960x999 | 22 | 2 | 23814 |
-| cebola_verde_grandes.jpg | 1280x960 | 1 | 12 | 7144 |
-| cebola_violeta.jpg | 548x364 | 9 | 21 | 5744 |
+| Imagem | Resolução | Total | Inteiras | Cortadas pela borda | Área média (px) |
+|---|---|---|---|---|---|
+| cebola_azul_alongada.jpg | 960x640 | 24 | 6 | 18 | 22139 |
+| cebola_azul_nucleos.jpg | 1280x851 | 18 | 4 | 14 | 75930 |
+| cebola_bolhas_ar.jpg | 1250x798 | 26 | 13 | 13 | 17388 |
+| cebola_campo_circular.jpg | 960x999 | 24 | 22 | 2 | 23814 |
+| cebola_verde_grandes.jpg | 1280x960 | 13 | 1 | 12 | 7144 |
+| cebola_violeta.jpg | 548x364 | 30 | 9 | 21 | 5744 |
 
-## Validação com gabarito (imagens sintéticas)
+## Validação com gabarito de células inteiras (imagens sintéticas)
 
 | Densidade | Gabarito (média) | Contado (média) | Erro absoluto médio (%) |
 |---|---|---|---|
@@ -24,7 +24,7 @@
 
 | Resolução | CPU | GPU (só kernels) | GPU (com transferências) | Speedup | Speedup c/ transf. | Pixels diferentes |
 |---|---|---|---|---|---|---|
-| 512x384 | 238.6 | 1.47 | 1.73 | 162.0x | 138.2x | 0 |
-| 1024x768 | 1055.6 | 5.37 | 5.92 | 196.7x | 178.2x | 0 |
-| 2048x1536 | 3555.4 | 19.68 | 21.50 | 180.7x | 165.4x | 0 |
-| 4096x3072 | 13103.5 | 75.32 | 81.62 | 174.0x | 160.5x | 0 |
+| 512x384 | 241.6 | 1.47 | 1.71 | 164.8x | 141.5x | 0 |
+| 1024x768 | 1050.9 | 5.29 | 5.82 | 198.6x | 180.5x | 0 |
+| 2048x1536 | 3549.9 | 19.09 | 20.85 | 186.0x | 170.3x | 0 |
+| 4096x3072 | 13069.0 | 68.44 | 75.94 | 191.0x | 172.1x | 0 |

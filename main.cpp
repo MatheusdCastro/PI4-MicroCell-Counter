@@ -113,7 +113,7 @@ int main(int argc, char** argv) try {
     double areaMedia = internas ? somaAreas / internas : 0;
 
     // ---------------------------------------------------------------- imagens e CSV
-    // Sobreposição: células inteiras em verde (numeradas), as da borda em vermelho.
+    // Sobreposição: todas numeradas; inteiras em verde, cortadas em vermelho.
     cv::Mat cores = imagem.clone();
     for (const Celula& c : celulas)
         cores.setTo(c.tocaBorda ? cv::Scalar(60, 60, 230) : cv::Scalar(80, 200, 80), rotulos == c.rotulo);
@@ -125,8 +125,7 @@ int main(int argc, char** argv) try {
         cv::findContours(rotulos == c.rotulo, contornos, cv::RETR_EXTERNAL, cv::CHAIN_APPROX_SIMPLE);
         cv::drawContours(sobreposicao, contornos, -1,
                          c.tocaBorda ? cv::Scalar(0, 0, 200) : cv::Scalar(0, 130, 0), 2);
-        if (!c.tocaBorda)
-            cv::putText(sobreposicao, std::to_string(++numero), c.centro - cv::Point2d(8, -6),
+        cv::putText(sobreposicao, std::to_string(++numero), c.centro - cv::Point2d(8, -6),
                         cv::FONT_HERSHEY_SIMPLEX, 0.6, cv::Scalar(0, 0, 0), 2);
     }
     cv::imwrite((pasta / "mascara.png").string(), mascara);
@@ -139,16 +138,17 @@ int main(int argc, char** argv) try {
             << celulas[k].centro.y << ',' << celulas[k].tocaBorda << '\n';
 
     // ---------------------------------------------------------------- relatório
-    std::cout << "Celulas inteiras: " << internas << " | cortadas pela borda: "
-              << celulas.size() - internas << " | total: " << celulas.size() << "\n";
+    std::cout << "Total de celulas (inclui cortadas): " << celulas.size()
+              << " | inteiras: " << internas << " | cortadas pela borda: "
+              << celulas.size() - internas << "\n";
     std::cout << "Area media (inteiras): " << areaMedia << " px\n";
     if (gabarito >= 0)
-        std::cout << "Gabarito: " << gabarito << " | erro: " << internas - gabarito << "\n";
-    std::cout << "CPU: " << tCPU.processamento() << " ms (cinza " << tCPU.cinza << ", gauss "
+        std::cout << "Gabarito (inteiras): " << gabarito << " | erro: " << internas - gabarito << "\n";
+    std::cout << "CPU: " << tCPU.processamento() << " ms (cinza " << tCPU.cinza << ", mediana "
               << tCPU.suavizacao << ", limiar " << tCPU.limiar << ", morfologia " << tCPU.morfologia << ")\n";
     if (temGPU) {
         std::cout << "GPU (" << nomeGPU << "): " << tGPU.processamento() << " ms + " << tGPU.transferencia
-                  << " ms de transferencia (cinza " << tGPU.cinza << ", gauss " << tGPU.suavizacao
+                  << " ms de transferencia (cinza " << tGPU.cinza << ", mediana " << tGPU.suavizacao
                   << ", limiar " << tGPU.limiar << ", morfologia " << tGPU.morfologia << ")\n";
         std::cout << "Speedup: " << tCPU.processamento() / tGPU.processamento() << "x so processamento, "
                   << tCPU.processamento() / tGPU.total() << "x com transferencias\n";
@@ -163,8 +163,8 @@ int main(int argc, char** argv) try {
         std::ofstream r(arquivoResumo, std::ios::app);
         if (novo)
             r << "imagem,largura,altura,total,inteiras,gabarito,area_media,"
-                 "cpu_cinza,cpu_gauss,cpu_limiar,cpu_morfo,cpu_total,"
-                 "gpu_cinza,gpu_gauss,gpu_limiar,gpu_morfo,gpu_proc,gpu_transf,gpu_total,pixels_diferentes\n";
+                 "cpu_cinza,cpu_mediana,cpu_limiar,cpu_morfo,cpu_total,"
+                 "gpu_cinza,gpu_mediana,gpu_limiar,gpu_morfo,gpu_proc,gpu_transf,gpu_total,pixels_diferentes\n";
         r << arquivoImagem.filename().string() << ',' << imagem.cols << ',' << imagem.rows << ','
           << celulas.size() << ',' << internas << ',' << (gabarito >= 0 ? std::to_string(gabarito) : "")
           << ',' << areaMedia << ',' << tCPU.cinza << ',' << tCPU.suavizacao << ',' << tCPU.limiar << ','
