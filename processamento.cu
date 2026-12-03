@@ -3,13 +3,14 @@
 // Etapas (iguais na GPU e na CPU, com a mesma aritmética inteira, para que
 // as duas máscaras possam ser comparadas pixel a pixel):
 //   1. cinza            (77 R + 150 G + 29 B + 128) >> 8
-//   2. suavização       gaussiano 5x5 separável, pesos [1 4 6 4 1]
+//   2. suavização       mediana 15x15
 //   3. limiar           adaptativo: parede se valor < média da janela - C
-//   4. morfologia       fechamento nas paredes, inversão, abertura nas células
+//   4. morfologia       7x7: fechamento nas paredes, inversão, abertura nas células
 
 #include "processamento.h"
 
 #include <cuda_runtime.h>
+#include <algorithm>
 #include <chrono>
 #include <stdexcept>
 #include <utility>
@@ -37,25 +38,51 @@ __global__ void kernelCinza(const unsigned char* bgr, unsigned char* cinza, int 
     cinza[i] = (unsigned char)((77 * r + 150 * g + 29 * b + 128) >> 8);
 }
 
-// 2. Gaussiano 5x5 separável: primeiro nas linhas, depois nas colunas.
-__constant__ int pesos[5] = {1, 4, 6, 4, 1};
+// 2. Mediana 15x15. Cada bloco copia para a memória compartilhada os seus
+//    16x16 pixels mais uma borda de 7 pixels (30x30) e cada thread calcula a
+//    mediana da janela via histograma em dois níveis (4 bits altos + 4 bits baixos).
+__global__ void kernelMediana15x15(const unsigned char* in, unsigned char* out, int largura, int altura) {
+    constexpr int R = 7;
+    __shared__ unsigned char tile[BLOCO + 2 * R][BLOCO + 2 * R];
 
-__global__ void kernelGaussLinhas(const unsigned char* in, int* tmp, int largura, int altura) {
-    int x = blockIdx.x * blockDim.x + threadIdx.x;
-    int y = blockIdx.y * blockDim.y + threadIdx.y;
-    if (x >= largura || y >= altura) return;
-    int s = 0;
-    for (int k = -2; k <= 2; k++) s += pesos[k + 2] * in[y * largura + limitar(x + k, 0, largura - 1)];
-    tmp[y * largura + x] = s;
-}
+    int x0 = blockIdx.x * BLOCO - R;
+    int y0 = blockIdx.y * BLOCO - R;
+    for (int ty = threadIdx.y; ty < BLOCO + 2 * R; ty += BLOCO)
+        for (int tx = threadIdx.x; tx < BLOCO + 2 * R; tx += BLOCO) {
+            int gx = limitar(x0 + tx, 0, largura - 1);
+            int gy = limitar(y0 + ty, 0, altura - 1);
+            tile[ty][tx] = in[gy * largura + gx];
+        }
+    __syncthreads();
 
-__global__ void kernelGaussColunas(const int* tmp, unsigned char* out, int largura, int altura) {
-    int x = blockIdx.x * blockDim.x + threadIdx.x;
-    int y = blockIdx.y * blockDim.y + threadIdx.y;
+    int x = blockIdx.x * BLOCO + threadIdx.x;
+    int y = blockIdx.y * BLOCO + threadIdx.y;
     if (x >= largura || y >= altura) return;
-    int s = 0;
-    for (int k = -2; k <= 2; k++) s += pesos[k + 2] * tmp[limitar(y + k, 0, altura - 1) * largura + x];
-    out[y * largura + x] = (unsigned char)((s + 128) >> 8);
+
+    int hist[16] = {0};
+    for (int j = 0; j < 15; j++)
+        for (int i = 0; i < 15; i++)
+            hist[tile[threadIdx.y + j][threadIdx.x + i] >> 4]++;
+
+    int count = 0, b = 0;
+    for (; b < 16; b++) {
+        if (count + hist[b] > 112) break;
+        count += hist[b];
+    }
+
+    for (int k = 0; k < 16; k++) hist[k] = 0;
+    for (int j = 0; j < 15; j++)
+        for (int i = 0; i < 15; i++) {
+            unsigned char p = tile[threadIdx.y + j][threadIdx.x + i];
+            if ((p >> 4) == b) hist[p & 0xF]++;
+        }
+
+    int k = 0;
+    for (; k < 16; k++) {
+        if (count + hist[k] > 112) break;
+        count += hist[k];
+    }
+    out[y * largura + x] = (unsigned char)((b << 4) | k);
 }
 
 // 3. Limiar adaptativo: soma da janela w x w feita em duas passadas
@@ -81,17 +108,18 @@ __global__ void kernelLimiar(const unsigned char* in, const int* soma, unsigned 
     mascara[y * largura + x] = (in[y * largura + x] * area < s - C * area) ? 255 : 0;
 }
 
-// 4. Morfologia 3x3. Cada bloco copia para a memória compartilhada os seus
-//    16x16 pixels mais uma borda de 1 pixel (18x18) e cada thread lê os
-//    9 vizinhos dali. Erosão = mínimo, dilatação = máximo.
+// 4. Morfologia 7x7. Cada bloco copia para a memória compartilhada os seus
+//    16x16 pixels mais uma borda de 3 pixels (22x22) e cada thread lê os
+//    49 vizinhos dali. Erosão = mínimo, dilatação = máximo.
 __global__ void kernelMorfologia(const unsigned char* in, unsigned char* out,
                                  int largura, int altura, bool dilatar) {
-    __shared__ unsigned char tile[BLOCO + 2][BLOCO + 2];
+    constexpr int R = 3;
+    __shared__ unsigned char tile[BLOCO + 2 * R][BLOCO + 2 * R];
     unsigned char neutro = dilatar ? 0 : 255;  // valor que não altera o resultado
 
-    int x0 = blockIdx.x * BLOCO - 1, y0 = blockIdx.y * BLOCO - 1;
-    for (int ty = threadIdx.y; ty < BLOCO + 2; ty += BLOCO)
-        for (int tx = threadIdx.x; tx < BLOCO + 2; tx += BLOCO) {
+    int x0 = blockIdx.x * BLOCO - R, y0 = blockIdx.y * BLOCO - R;
+    for (int ty = threadIdx.y; ty < BLOCO + 2 * R; ty += BLOCO)
+        for (int tx = threadIdx.x; tx < BLOCO + 2 * R; tx += BLOCO) {
             int gx = x0 + tx, gy = y0 + ty;
             bool dentro = gx >= 0 && gx < largura && gy >= 0 && gy < altura;
             tile[ty][tx] = dentro ? in[gy * largura + gx] : neutro;
@@ -102,8 +130,8 @@ __global__ void kernelMorfologia(const unsigned char* in, unsigned char* out,
     int y = blockIdx.y * BLOCO + threadIdx.y;
     if (x >= largura || y >= altura) return;
     int v = neutro;
-    for (int j = 0; j < 3; j++)
-        for (int i = 0; i < 3; i++) {
+    for (int j = 0; j < 7; j++)
+        for (int i = 0; i < 7; i++) {
             int p = tile[threadIdx.y + j][threadIdx.x + i];
             v = dilatar ? max(v, p) : min(v, p);
         }
@@ -155,8 +183,7 @@ cv::Mat segmentarGPU(const cv::Mat& bgr, const Parametros& p, Tempos& t) {
     kernelCinza<<<blocos, threads>>>(dBgr, dCinza, largura, altura);
 
     cudaEventRecord(marca[2]);
-    kernelGaussLinhas<<<blocos, threads>>>(dCinza, dInt, largura, altura);
-    kernelGaussColunas<<<blocos, threads>>>(dInt, dSuave, largura, altura);
+    kernelMediana15x15<<<blocos, threads>>>(dCinza, dSuave, largura, altura);
 
     cudaEventRecord(marca[3]);
     int r = p.janela / 2;
@@ -212,14 +239,14 @@ static double agoraMs() {
     return duration<double, std::milli>(steady_clock::now().time_since_epoch()).count();
 }
 
-// Erosão ou dilatação 3x3 (vizinhos fora da imagem são ignorados).
+// Erosão ou dilatação 7x7 (vizinhos fora da imagem são ignorados).
 static void morfologiaCPU(const cv::Mat& in, cv::Mat& out, bool dilatar) {
     out.create(in.size(), CV_8UC1);
     for (int y = 0; y < in.rows; y++)
         for (int x = 0; x < in.cols; x++) {
             int v = dilatar ? 0 : 255;
-            for (int j = std::max(0, y - 1); j <= std::min(in.rows - 1, y + 1); j++)
-                for (int i = std::max(0, x - 1); i <= std::min(in.cols - 1, x + 1); i++) {
+            for (int j = std::max(0, y - 3); j <= std::min(in.rows - 1, y + 3); j++)
+                for (int i = std::max(0, x - 3); i <= std::min(in.cols - 1, x + 3); i++) {
                     int q = in.at<unsigned char>(j, i);
                     v = dilatar ? std::max(v, q) : std::min(v, q);
                 }
@@ -232,7 +259,6 @@ cv::Mat segmentarCPU(const cv::Mat& bgr, const Parametros& p, Tempos& t) {
     cv::Mat cinza(altura, largura, CV_8UC1), suave(altura, largura, CV_8UC1);
     cv::Mat mascara(altura, largura, CV_8UC1);
     std::vector<int> tmp(largura * altura);
-    static const int w[5] = {1, 4, 6, 4, 1};
     t = Tempos{};
 
     // 1. Cinza
@@ -243,19 +269,19 @@ cv::Mat segmentarCPU(const cv::Mat& bgr, const Parametros& p, Tempos& t) {
             cinza.at<unsigned char>(y, x) = (unsigned char)((77 * c[2] + 150 * c[1] + 29 * c[0] + 128) >> 8);
         }
 
-    // 2. Gaussiano 5x5 separável
+    // 2. Mediana 15x15
     double t1 = agoraMs();
+    unsigned char janelaMed[225];
     for (int y = 0; y < altura; y++)
         for (int x = 0; x < largura; x++) {
-            int s = 0;
-            for (int k = -2; k <= 2; k++) s += w[k + 2] * cinza.at<unsigned char>(y, limitarCPU(x + k, 0, largura - 1));
-            tmp[y * largura + x] = s;
-        }
-    for (int y = 0; y < altura; y++)
-        for (int x = 0; x < largura; x++) {
-            int s = 0;
-            for (int k = -2; k <= 2; k++) s += w[k + 2] * tmp[limitarCPU(y + k, 0, altura - 1) * largura + x];
-            suave.at<unsigned char>(y, x) = (unsigned char)((s + 128) >> 8);
+            int idx = 0;
+            for (int dy = -7; dy <= 7; dy++) {
+                int gy = limitarCPU(y + dy, 0, altura - 1);
+                for (int dx = -7; dx <= 7; dx++)
+                    janelaMed[idx++] = cinza.at<unsigned char>(gy, limitarCPU(x + dx, 0, largura - 1));
+            }
+            std::nth_element(janelaMed, janelaMed + 112, janelaMed + 225);
+            suave.at<unsigned char>(y, x) = janelaMed[112];
         }
 
     // 3. Limiar adaptativo
