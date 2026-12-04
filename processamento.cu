@@ -3,7 +3,7 @@
 // Etapas (iguais na GPU e na CPU, com a mesma aritmética inteira, para que
 // as duas máscaras possam ser comparadas pixel a pixel):
 //   1. cinza            (77 R + 150 G + 29 B + 128) >> 8
-//   2. suavização       mediana 15x15
+//   2. suavização       mediana 7x7
 //   3. limiar           adaptativo: parede se valor < média da janela - C
 //   4. morfologia       5x5: fechamento nas paredes, inversão, abertura nas células
 
@@ -38,11 +38,11 @@ __global__ void kernelCinza(const unsigned char* bgr, unsigned char* cinza, int 
     cinza[i] = (unsigned char)((77 * r + 150 * g + 29 * b + 128) >> 8);
 }
 
-// 2. Mediana 15x15. Cada bloco copia para a memória compartilhada os seus
-//    16x16 pixels mais uma borda de 7 pixels (30x30) e cada thread calcula a
+// 2. Mediana 7x7. Cada bloco copia para a memória compartilhada os seus
+//    16x16 pixels mais uma borda de 3 pixels e cada thread calcula a
 //    mediana da janela via histograma em dois níveis (4 bits altos + 4 bits baixos).
-__global__ void kernelMediana15x15(const unsigned char* in, unsigned char* out, int largura, int altura) {
-    constexpr int R = 7;
+__global__ void kernelMediana7x7(const unsigned char* in, unsigned char* out, int largura, int altura) {
+    constexpr int R = 3;
     __shared__ unsigned char tile[BLOCO + 2 * R][BLOCO + 2 * R];
 
     int x0 = blockIdx.x * BLOCO - R;
@@ -60,26 +60,26 @@ __global__ void kernelMediana15x15(const unsigned char* in, unsigned char* out, 
     if (x >= largura || y >= altura) return;
 
     int hist[16] = {0};
-    for (int j = 0; j < 15; j++)
-        for (int i = 0; i < 15; i++)
+    for (int j = 0; j < 7; j++)
+        for (int i = 0; i < 7; i++)
             hist[tile[threadIdx.y + j][threadIdx.x + i] >> 4]++;
 
     int count = 0, b = 0;
     for (; b < 16; b++) {
-        if (count + hist[b] > 112) break;
+        if (count + hist[b] > 24) break;
         count += hist[b];
     }
 
     for (int k = 0; k < 16; k++) hist[k] = 0;
-    for (int j = 0; j < 15; j++)
-        for (int i = 0; i < 15; i++) {
+    for (int j = 0; j < 7; j++)
+        for (int i = 0; i < 7; i++) {
             unsigned char p = tile[threadIdx.y + j][threadIdx.x + i];
             if ((p >> 4) == b) hist[p & 0xF]++;
         }
 
     int k = 0;
     for (; k < 16; k++) {
-        if (count + hist[k] > 112) break;
+        if (count + hist[k] > 24) break;
         count += hist[k];
     }
     out[y * largura + x] = (unsigned char)((b << 4) | k);
@@ -183,7 +183,7 @@ cv::Mat segmentarGPU(const cv::Mat& bgr, const Parametros& p, Tempos& t) {
     kernelCinza<<<blocos, threads>>>(dBgr, dCinza, largura, altura);
 
     cudaEventRecord(marca[2]);
-    kernelMediana15x15<<<blocos, threads>>>(dCinza, dSuave, largura, altura);
+    kernelMediana7x7<<<blocos, threads>>>(dCinza, dSuave, largura, altura);
 
     cudaEventRecord(marca[3]);
     int r = p.janela / 2;
@@ -269,19 +269,19 @@ cv::Mat segmentarCPU(const cv::Mat& bgr, const Parametros& p, Tempos& t) {
             cinza.at<unsigned char>(y, x) = (unsigned char)((77 * c[2] + 150 * c[1] + 29 * c[0] + 128) >> 8);
         }
 
-    // 2. Mediana 15x15
+    // 2. Mediana 7x7
     double t1 = agoraMs();
-    unsigned char janelaMed[225];
+    unsigned char janelaMed[49];
     for (int y = 0; y < altura; y++)
         for (int x = 0; x < largura; x++) {
             int idx = 0;
-            for (int dy = -7; dy <= 7; dy++) {
+            for (int dy = -3; dy <= 3; dy++) {
                 int gy = limitarCPU(y + dy, 0, altura - 1);
-                for (int dx = -7; dx <= 7; dx++)
+                for (int dx = -3; dx <= 3; dx++)
                     janelaMed[idx++] = cinza.at<unsigned char>(gy, limitarCPU(x + dx, 0, largura - 1));
             }
-            std::nth_element(janelaMed, janelaMed + 112, janelaMed + 225);
-            suave.at<unsigned char>(y, x) = janelaMed[112];
+            std::nth_element(janelaMed, janelaMed + 24, janelaMed + 49);
+            suave.at<unsigned char>(y, x) = janelaMed[24];
         }
 
     // 3. Limiar adaptativo

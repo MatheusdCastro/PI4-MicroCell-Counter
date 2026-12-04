@@ -10,8 +10,8 @@
 struct Parametros {
     int janela = 41;     // janela do limiar adaptativo (ímpar)
     int C = 6;           // pixel é parede se valor < média da janela - C
-    int fechamento = 3;  // iterações de fechamento (fecha falhas nas paredes)
-    int abertura = 3;    // iterações de abertura (limpa o interior das células)
+    int fechamento = 1;  // iterações de fechamento (fecha falhas nas paredes)
+    int abertura = 1;    // iterações de abertura (limpa o interior das células)
 };
 
 // Tempo de cada etapa, em milissegundos.

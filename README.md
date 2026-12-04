@@ -10,7 +10,7 @@ duas máscaras saem iguais.
 | Arquivo | Conteúdo |
 |---|---|
 | `main.cpp` | lê a imagem, chama a segmentação, conta as células (OpenCV), salva os resultados |
-| `processamento.cu` | kernels CUDA (cinza, mediana 15x15, limiar adaptativo, erosão/dilatação) e a versão CPU |
+| `processamento.cu` | kernels CUDA (cinza, mediana 7x7, limiar adaptativo, erosão/dilatação) e a versão CPU |
 | `processamento.h` | parâmetros e declarações das funções |
 | `Makefile` | compilação |
 | `scripts/rodar_testes.sh` | roda todos os testes e gera `resultados/tabelas.md` |
