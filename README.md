@@ -10,7 +10,7 @@ duas máscaras saem iguais.
 | Arquivo | Conteúdo |
 |---|---|
 | `main.cpp` | lê a imagem, chama a segmentação, conta as células (OpenCV), salva os resultados |
-| `processamento.cu` | kernels CUDA (cinza, mediana 7x7, limiar adaptativo, erosão/dilatação) e a versão CPU |
+| `processamento.cu` | kernels CUDA (cinza, mediana 9x9 e 11x11, limiar adaptativo, erosão/dilatação 3x3 e 5x5) e a versão CPU |
 | `processamento.h` | parâmetros e declarações das funções |
 | `Makefile` | compilação |
 | `scripts/rodar_testes.sh` | roda todos os testes e gera `resultados/tabelas.md` |
@@ -37,10 +37,23 @@ sed -i 's/\r$//' Makefile scripts/* *.cpp *.cu *.h
 
 ```bash
 ./contar_celulas dados/reais/cebola_violeta.jpg
-./contar_celulas imagem.jpg pasta_saida --gt 109     # compara com uma contagem conhecida
-./contar_celulas imagem.jpg --janela 61 --c 8         # ajusta o limiar adaptativo
-./contar_celulas imagem.jpg --escala 2048             # redimensiona para 2048 px de largura antes
+./contar_celulas imagem.jpg pasta_saida --gt 109                 # compara com uma contagem conhecida
+./contar_celulas imagem.jpg --filtro mediana11 --morfo 5         # usa mediana 11x11 e morfologia 5x5
+./contar_celulas imagem.jpg --janela 61 --c 8                    # ajusta o limiar adaptativo
+./contar_celulas imagem.jpg --escala 2048                        # redimensiona para 2048 px de largura antes
 ```
+
+### Parâmetros de linha de comando
+
+| Parâmetro | Valores | Padrão | Descrição |
+|---|---|---|---|
+| `--filtro` | `mediana9`, `mediana11` | `mediana9` | Tamanho do kernel do filtro da mediana (`9x9` ou `11x11`) |
+| `--morfo` | `3`, `5` | `3` | Tamanho da janela das operações morfológicas (`3x3` ou `5x5`) |
+| `--janela` | inteiro ímpar | `41` | Janela do limiar adaptativo |
+| `--c` | inteiro | `6` | Constante subtraída da média no limiar adaptativo |
+| `--gt` | inteiro | — | Gabarito esperado de células inteiras (para cálculo de erro) |
+| `--escala` | inteiro (px) | — | Redimensiona a imagem para esta largura antes de processar |
+| `--resumo` | caminho `.csv` | — | Acrescenta uma linha de resumo de métricas e tempos ao CSV |
 
 Saída no terminal (exemplo):
 

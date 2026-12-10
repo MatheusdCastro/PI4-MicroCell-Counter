@@ -38,9 +38,9 @@ __global__ void kernelCinza(const unsigned char* bgr, unsigned char* cinza, int 
     cinza[i] = (unsigned char)((77 * r + 150 * g + 29 * b + 128) >> 8);
 }
 
-// 2a. Mediana (9x9 e 11x11). Cada bloco copia para a memória compartilhada os seus
-//     16x16 pixels mais uma borda de R pixels e cada thread calcula a mediana da
-//     janela (2R+1)x(2R+1) via histograma em dois níveis (4 bits altos + 4 bits baixos).
+// Mediana (9x9 e 11x11). Cada bloco copia para a memória compartilhada os seus
+// 16x16 pixels mais uma borda de R pixels e cada thread calcula a mediana da
+// janela (2R+1)x(2R+1) via histograma em dois níveis (4 bits altos + 4 bits baixos).
 template <int R>
 __device__ void medianaDevice(const unsigned char* in, unsigned char* out, int largura, int altura) {
     constexpr int L = 2 * R + 1;
