@@ -7,11 +7,18 @@
 #include <opencv2/core.hpp>
 #include <string>
 
+enum class Filtro {
+    Mediana9x9,
+    Mediana11x11,
+};
+
 struct Parametros {
     int janela = 41;     // janela do limiar adaptativo (ímpar)
     int C = 6;           // pixel é parede se valor < média da janela - C
     int fechamento = 1;  // iterações de fechamento (fecha falhas nas paredes)
     int abertura = 1;    // iterações de abertura (limpa o interior das células)
+    int morfo = 3;       // tamanho da janela da morfologia: 3 (3x3) ou 5 (5x5)
+    Filtro filtro = Filtro::Mediana9x9;
 };
 
 // Tempo de cada etapa, em milissegundos.

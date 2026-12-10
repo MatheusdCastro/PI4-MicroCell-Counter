@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Roda todos os testes e gera resultados/tabelas.md (não precisa de Python).
+# Roda todos os testes com os parâmetros padrão (mediana 9x9, morfologia 3x3,
+# C=6, fechamento=1, abertura=1) e gera resultados/tabelas.md.
 set -e
 cd "$(dirname "$0")/.."
 [ -x contar_celulas ] || make
@@ -12,7 +13,7 @@ done
 
 # 2. Imagens sintéticas com gabarito, em 4 densidades
 tail -n +2 dados/sinteticas/gabarito.csv | while IFS=, read -r nome densidade celulas gabarito; do
-    ./contar_celulas dados/sinteticas/$nome resultados/sinteticas/${nome%.png} \
+    ./contar_celulas "dados/sinteticas/$nome" "resultados/sinteticas/${nome%.png}" \
         --gt "$gabarito" --resumo resultados/sinteticas.csv
 done
 
