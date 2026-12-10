@@ -3,17 +3,15 @@
 // Etapas (iguais na GPU e na CPU, com a mesma aritmética inteira, para que
 // as duas máscaras possam ser comparadas pixel a pixel):
 //   1. cinza            (77 R + 150 G + 29 B + 128) >> 8
-//   2. suavização       mediana 9x9 / 11x11 ou bilateral 7x7 / 9x9
+//   2. suavização       mediana 9x9 ou 11x11
 //   3. limiar           adaptativo: parede se valor < média da janela - C
-//   4. morfologia       5x5: fechamento nas paredes, inversão, abertura nas células
+//   4. morfologia       3x3 ou 5x5: fechamento nas paredes, inversão, abertura nas células
 
 #include "processamento.h"
 
 #include <cuda_runtime.h>
 #include <algorithm>
 #include <chrono>
-#include <cmath>
-#include <cstdlib>
 #include <stdexcept>
 #include <utility>
 #include <vector>
@@ -97,58 +95,6 @@ __global__ void kernelMediana11x11(const unsigned char* in, unsigned char* out, 
     medianaDevice<5>(in, out, largura, altura);
 }
 
-// 2b. Filtro Bilateral (7x7 e 9x9) com aritmética inteira idêntica na GPU e CPU.
-//     Tabelas de pesos pré-computadas (escala 256): wEsp[dx^2 + dy^2] e wCor[|p - centro|].
-__constant__ int dPesoEspacial[33];  // max d2 para R=4 é 4^2 + 4^2 = 32
-__constant__ int dPesoCor[256];
-
-static void prepararTabelaBilateral(int* wEsp, int* wCor) {
-    constexpr double sigmaS = 3.0;
-    constexpr double sigmaC = 25.0;
-    for (int d2 = 0; d2 <= 32; d2++)
-        wEsp[d2] = (int)std::lround(256.0 * std::exp(-d2 / (2.0 * sigmaS * sigmaS)));
-    for (int dc = 0; dc < 256; dc++)
-        wCor[dc] = (int)std::lround(256.0 * std::exp(-(dc * dc) / (2.0 * sigmaC * sigmaC)));
-}
-
-template <int R>
-__device__ void bilateralDevice(const unsigned char* in, unsigned char* out, int largura, int altura) {
-    __shared__ unsigned char tile[BLOCO + 2 * R][BLOCO + 2 * R];
-
-    int x0 = blockIdx.x * BLOCO - R;
-    int y0 = blockIdx.y * BLOCO - R;
-    for (int ty = threadIdx.y; ty < BLOCO + 2 * R; ty += BLOCO)
-        for (int tx = threadIdx.x; tx < BLOCO + 2 * R; tx += BLOCO) {
-            int gx = limitar(x0 + tx, 0, largura - 1);
-            int gy = limitar(y0 + ty, 0, altura - 1);
-            tile[ty][tx] = in[gy * largura + gx];
-        }
-    __syncthreads();
-
-    int x = blockIdx.x * BLOCO + threadIdx.x;
-    int y = blockIdx.y * BLOCO + threadIdx.y;
-    if (x >= largura || y >= altura) return;
-
-    int centro = tile[threadIdx.y + R][threadIdx.x + R];
-    int soma = 0, somaW = 0;
-    for (int dy = -R; dy <= R; dy++)
-        for (int dx = -R; dx <= R; dx++) {
-            int p = tile[threadIdx.y + R + dy][threadIdx.x + R + dx];
-            int w = dPesoEspacial[dx * dx + dy * dy] * dPesoCor[abs(p - centro)];
-            soma += w * p;
-            somaW += w;
-        }
-    out[y * largura + x] = (unsigned char)((soma + somaW / 2) / somaW);
-}
-
-__global__ void kernelBilateral7x7(const unsigned char* in, unsigned char* out, int largura, int altura) {
-    bilateralDevice<3>(in, out, largura, altura);
-}
-
-__global__ void kernelBilateral9x9(const unsigned char* in, unsigned char* out, int largura, int altura) {
-    bilateralDevice<4>(in, out, largura, altura);
-}
-
 // 3. Limiar adaptativo: soma da janela w x w feita em duas passadas
 //    (linhas e colunas) para ler 2w pixels em vez de w².
 __global__ void kernelSomaLinhas(const unsigned char* in, int* soma, int largura, int altura, int r) {
@@ -172,12 +118,13 @@ __global__ void kernelLimiar(const unsigned char* in, const int* soma, unsigned 
     mascara[y * largura + x] = (in[y * largura + x] * area < s - C * area) ? 255 : 0;
 }
 
-// 4. Morfologia 5x5. Cada bloco copia para a memória compartilhada os seus
-//    16x16 pixels mais uma borda de 2 pixels (20x20) e cada thread lê os
-//    25 vizinhos dali. Erosão = mínimo, dilatação = máximo.
-__global__ void kernelMorfologia(const unsigned char* in, unsigned char* out,
+// 4. Morfologia (3x3 e 5x5). Cada bloco copia para a memória compartilhada os seus
+//    16x16 pixels mais uma borda de R pixels e cada thread lê os (2R+1)^2
+//    vizinhos dali. Erosão = mínimo, dilatação = máximo.
+template <int R>
+__device__ void morfologiaDevice(const unsigned char* in, unsigned char* out,
                                  int largura, int altura, bool dilatar) {
-    constexpr int R = 2;
+    constexpr int L = 2 * R + 1;
     __shared__ unsigned char tile[BLOCO + 2 * R][BLOCO + 2 * R];
     unsigned char neutro = dilatar ? 0 : 255;  // valor que não altera o resultado
 
@@ -194,12 +141,22 @@ __global__ void kernelMorfologia(const unsigned char* in, unsigned char* out,
     int y = blockIdx.y * BLOCO + threadIdx.y;
     if (x >= largura || y >= altura) return;
     int v = neutro;
-    for (int j = 0; j < 5; j++)
-        for (int i = 0; i < 5; i++) {
+    for (int j = 0; j < L; j++)
+        for (int i = 0; i < L; i++) {
             int p = tile[threadIdx.y + j][threadIdx.x + i];
             v = dilatar ? max(v, p) : min(v, p);
         }
     out[y * largura + x] = (unsigned char)v;
+}
+
+__global__ void kernelMorfologia3x3(const unsigned char* in, unsigned char* out,
+                                    int largura, int altura, bool dilatar) {
+    morfologiaDevice<1>(in, out, largura, altura, dilatar);
+}
+
+__global__ void kernelMorfologia5x5(const unsigned char* in, unsigned char* out,
+                                    int largura, int altura, bool dilatar) {
+    morfologiaDevice<2>(in, out, largura, altura, dilatar);
 }
 
 __global__ void kernelInverter(unsigned char* m, int n) {
@@ -236,13 +193,6 @@ cv::Mat segmentarGPU(const cv::Mat& bgr, const Parametros& p, Tempos& t) {
     dim3 threads(BLOCO, BLOCO);
     dim3 blocos((largura + BLOCO - 1) / BLOCO, (altura + BLOCO - 1) / BLOCO);
 
-    if (p.filtro == Filtro::Bilateral7x7 || p.filtro == Filtro::Bilateral9x9) {
-        int wEsp[33], wCor[256];
-        prepararTabelaBilateral(wEsp, wCor);
-        verificar(cudaMemcpyToSymbol(dPesoEspacial, wEsp, sizeof(wEsp)));
-        verificar(cudaMemcpyToSymbol(dPesoCor, wCor, sizeof(wCor)));
-    }
-
     // Cronômetro com eventos CUDA: marca[0] .. marca[5] delimitam as etapas.
     cudaEvent_t marca[6];
     for (auto& e : marca) cudaEventCreate(&e);
@@ -254,20 +204,10 @@ cv::Mat segmentarGPU(const cv::Mat& bgr, const Parametros& p, Tempos& t) {
     kernelCinza<<<blocos, threads>>>(dBgr, dCinza, largura, altura);
 
     cudaEventRecord(marca[2]);
-    switch (p.filtro) {
-        case Filtro::Mediana9x9:
-            kernelMediana9x9<<<blocos, threads>>>(dCinza, dSuave, largura, altura);
-            break;
-        case Filtro::Mediana11x11:
-            kernelMediana11x11<<<blocos, threads>>>(dCinza, dSuave, largura, altura);
-            break;
-        case Filtro::Bilateral7x7:
-            kernelBilateral7x7<<<blocos, threads>>>(dCinza, dSuave, largura, altura);
-            break;
-        case Filtro::Bilateral9x9:
-            kernelBilateral9x9<<<blocos, threads>>>(dCinza, dSuave, largura, altura);
-            break;
-    }
+    if (p.filtro == Filtro::Mediana9x9)
+        kernelMediana9x9<<<blocos, threads>>>(dCinza, dSuave, largura, altura);
+    else
+        kernelMediana11x11<<<blocos, threads>>>(dCinza, dSuave, largura, altura);
 
     cudaEventRecord(marca[3]);
     int r = p.janela / 2;
@@ -279,7 +219,10 @@ cv::Mat segmentarGPU(const cv::Mat& bgr, const Parametros& p, Tempos& t) {
     unsigned char *atual = dA, *aux = dB;
     auto passo = [&](int vezes, bool dilatar) {
         for (int k = 0; k < vezes; k++) {
-            kernelMorfologia<<<blocos, threads>>>(atual, aux, largura, altura, dilatar);
+            if (p.morfo == 3)
+                kernelMorfologia3x3<<<blocos, threads>>>(atual, aux, largura, altura, dilatar);
+            else
+                kernelMorfologia5x5<<<blocos, threads>>>(atual, aux, largura, altura, dilatar);
             std::swap(atual, aux);
         }
     };
@@ -346,48 +289,24 @@ static void medianaCPUImpl(const cv::Mat& in, cv::Mat& out) {
 static void mediana9x9CPU(const cv::Mat& in, cv::Mat& out) { medianaCPUImpl<4>(in, out); }
 static void mediana11x11CPU(const cv::Mat& in, cv::Mat& out) { medianaCPUImpl<5>(in, out); }
 
-// Filtro Bilateral (7x7 e 9x9) na CPU com a mesma aritmética inteira da GPU.
+// Erosão ou dilatação 3x3 e 5x5 (vizinhos fora da imagem são ignorados).
 template <int R>
-static void bilateralCPUImpl(const cv::Mat& in, cv::Mat& out, const int* wEsp, const int* wCor) {
-    for (int y = 0; y < in.rows; y++)
-        for (int x = 0; x < in.cols; x++) {
-            int centro = in.at<unsigned char>(y, x);
-            int soma = 0, somaW = 0;
-            for (int dy = -R; dy <= R; dy++) {
-                int gy = limitarCPU(y + dy, 0, in.rows - 1);
-                for (int dx = -R; dx <= R; dx++) {
-                    int p = in.at<unsigned char>(gy, limitarCPU(x + dx, 0, in.cols - 1));
-                    int w = wEsp[dx * dx + dy * dy] * wCor[std::abs(p - centro)];
-                    soma += w * p;
-                    somaW += w;
-                }
-            }
-            out.at<unsigned char>(y, x) = (unsigned char)((soma + somaW / 2) / somaW);
-        }
-}
-
-static void bilateral7x7CPU(const cv::Mat& in, cv::Mat& out, const int* wEsp, const int* wCor) {
-    bilateralCPUImpl<3>(in, out, wEsp, wCor);
-}
-
-static void bilateral9x9CPU(const cv::Mat& in, cv::Mat& out, const int* wEsp, const int* wCor) {
-    bilateralCPUImpl<4>(in, out, wEsp, wCor);
-}
-
-// Erosão ou dilatação 5x5 (vizinhos fora da imagem são ignorados).
-static void morfologiaCPU(const cv::Mat& in, cv::Mat& out, bool dilatar) {
+static void morfologiaCPUImpl(const cv::Mat& in, cv::Mat& out, bool dilatar) {
     out.create(in.size(), CV_8UC1);
     for (int y = 0; y < in.rows; y++)
         for (int x = 0; x < in.cols; x++) {
             int v = dilatar ? 0 : 255;
-            for (int j = std::max(0, y - 2); j <= std::min(in.rows - 1, y + 2); j++)
-                for (int i = std::max(0, x - 2); i <= std::min(in.cols - 1, x + 2); i++) {
+            for (int j = std::max(0, y - R); j <= std::min(in.rows - 1, y + R); j++)
+                for (int i = std::max(0, x - R); i <= std::min(in.cols - 1, x + R); i++) {
                     int q = in.at<unsigned char>(j, i);
                     v = dilatar ? std::max(v, q) : std::min(v, q);
                 }
             out.at<unsigned char>(y, x) = (unsigned char)v;
         }
 }
+
+static void morfologia3x3CPU(const cv::Mat& in, cv::Mat& out, bool dilatar) { morfologiaCPUImpl<1>(in, out, dilatar); }
+static void morfologia5x5CPU(const cv::Mat& in, cv::Mat& out, bool dilatar) { morfologiaCPUImpl<2>(in, out, dilatar); }
 
 cv::Mat segmentarCPU(const cv::Mat& bgr, const Parametros& p, Tempos& t) {
     const int largura = bgr.cols, altura = bgr.rows;
@@ -404,28 +323,12 @@ cv::Mat segmentarCPU(const cv::Mat& bgr, const Parametros& p, Tempos& t) {
             cinza.at<unsigned char>(y, x) = (unsigned char)((77 * c[2] + 150 * c[1] + 29 * c[0] + 128) >> 8);
         }
 
-    // 2. Suavização (mediana 9x9 / 11x11 ou bilateral 7x7 / 9x9)
+    // 2. Suavização (mediana 9x9 ou 11x11)
     double t1 = agoraMs();
-    switch (p.filtro) {
-        case Filtro::Mediana9x9:
-            mediana9x9CPU(cinza, suave);
-            break;
-        case Filtro::Mediana11x11:
-            mediana11x11CPU(cinza, suave);
-            break;
-        case Filtro::Bilateral7x7: {
-            int wEsp[33], wCor[256];
-            prepararTabelaBilateral(wEsp, wCor);
-            bilateral7x7CPU(cinza, suave, wEsp, wCor);
-            break;
-        }
-        case Filtro::Bilateral9x9: {
-            int wEsp[33], wCor[256];
-            prepararTabelaBilateral(wEsp, wCor);
-            bilateral9x9CPU(cinza, suave, wEsp, wCor);
-            break;
-        }
-    }
+    if (p.filtro == Filtro::Mediana9x9)
+        mediana9x9CPU(cinza, suave);
+    else
+        mediana11x11CPU(cinza, suave);
 
     // 3. Limiar adaptativo
     double t2 = agoraMs();
@@ -449,7 +352,10 @@ cv::Mat segmentarCPU(const cv::Mat& bgr, const Parametros& p, Tempos& t) {
     cv::Mat aux;
     auto passo = [&](int vezes, bool dilatar) {
         for (int k = 0; k < vezes; k++) {
-            morfologiaCPU(mascara, aux, dilatar);
+            if (p.morfo == 3)
+                morfologia3x3CPU(mascara, aux, dilatar);
+            else
+                morfologia5x5CPU(mascara, aux, dilatar);
             std::swap(mascara, aux);
         }
     };

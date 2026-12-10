@@ -33,8 +33,6 @@ static std::string nomeFiltro(Filtro f) {
     switch (f) {
         case Filtro::Mediana9x9:   return "mediana9";
         case Filtro::Mediana11x11: return "mediana11";
-        case Filtro::Bilateral7x7: return "bilateral7";
-        case Filtro::Bilateral9x9: return "bilateral9";
     }
     return "desconhecido";
 }
@@ -42,7 +40,7 @@ static std::string nomeFiltro(Filtro f) {
 int main(int argc, char** argv) try {
     if (argc < 2) {
         std::cerr << "Uso: contar_celulas <imagem> [pasta_saida] [--gt N] [--resumo arquivo.csv]"
-                     " [--janela N] [--c N] [--escala LARGURA] [--filtro mediana9|mediana11|bilateral7|bilateral9]\n";
+                     " [--janela N] [--c N] [--escala LARGURA] [--filtro mediana9|mediana11] [--morfo 3|5]\n";
         return 1;
     }
 
@@ -64,9 +62,12 @@ int main(int argc, char** argv) try {
             std::string f = argv[++i];
             if (f == "mediana9") p.filtro = Filtro::Mediana9x9;
             else if (f == "mediana11") p.filtro = Filtro::Mediana11x11;
-            else if (f == "bilateral7") p.filtro = Filtro::Bilateral7x7;
-            else if (f == "bilateral9") p.filtro = Filtro::Bilateral9x9;
             else throw std::runtime_error("Filtro invalido: " + f);
+        }
+        else if (a == "--morfo" && i + 1 < argc) {
+            p.morfo = std::stoi(argv[++i]);
+            if (p.morfo != 3 && p.morfo != 5)
+                throw std::runtime_error("Morfologia invalida (use 3 ou 5): " + std::to_string(p.morfo));
         }
         else pasta = a;
     }
@@ -162,12 +163,12 @@ int main(int argc, char** argv) try {
     std::cout << "Area media (inteiras): " << areaMedia << " px\n";
     if (gabarito >= 0)
         std::cout << "Gabarito (inteiras): " << gabarito << " | erro: " << internas - gabarito << "\n";
-    std::string filtroStr = nomeFiltro(p.filtro);
-    std::cout << "CPU (" << filtroStr << "): " << tCPU.processamento() << " ms (cinza " << tCPU.cinza
+    std::string cfgStr = "morfo" + std::to_string(p.morfo) + "_" + nomeFiltro(p.filtro);
+    std::cout << "CPU (" << cfgStr << "): " << tCPU.processamento() << " ms (cinza " << tCPU.cinza
               << ", suavizacao " << tCPU.suavizacao << ", limiar " << tCPU.limiar << ", morfologia "
               << tCPU.morfologia << ")\n";
     if (temGPU) {
-        std::cout << "GPU (" << nomeGPU << ", " << filtroStr << "): " << tGPU.processamento() << " ms + "
+        std::cout << "GPU (" << nomeGPU << ", " << cfgStr << "): " << tGPU.processamento() << " ms + "
                   << tGPU.transferencia << " ms de transferencia (cinza " << tGPU.cinza << ", suavizacao "
                   << tGPU.suavizacao << ", limiar " << tGPU.limiar << ", morfologia " << tGPU.morfologia << ")\n";
         std::cout << "Speedup: " << tCPU.processamento() / tGPU.processamento() << "x so processamento, "

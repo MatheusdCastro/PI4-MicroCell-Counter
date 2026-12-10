@@ -1,40 +1,45 @@
 #!/usr/bin/env bash
-# Roda todos os testes para cada filtro (mediana 9x9, mediana 11x11,
-# bilateral 7x7 e bilateral 9x9), separando imagens e tabelas por diretório.
+# Roda todos os testes combinando morfologia (3x3 e 5x5) com mediana (9x9 e 11x11),
+# separando imagens e tabelas por diretório.
 set -e
 cd "$(dirname "$0")/.."
 [ -x contar_celulas ] || make
 
-FILTROS=("mediana9:mediana_9x9" "mediana11:mediana_11x11" "bilateral7:bilateral_7x7" "bilateral9:bilateral_9x9")
+COMBINACOES=(
+    "3:mediana9:morfo3_mediana9"
+    "3:mediana11:morfo3_mediana11"
+    "5:mediana9:morfo5_mediana9"
+    "5:mediana11:morfo5_mediana11"
+)
 
 > resultados/tabelas.md
 
-for entrada in "${FILTROS[@]}"; do
-    IFS=: read -r filtro dir <<< "$entrada"
+for entrada in "${COMBINACOES[@]}"; do
+    IFS=: read -r morfo filtro dir <<< "$entrada"
     base="resultados/$dir"
     mkdir -p "$base"
     rm -f "$base"/*.csv
 
     echo "========================================"
-    echo "Executando filtro: $filtro -> $base"
+    echo "Executando: morfo ${morfo}x${morfo} + $filtro -> $base"
     echo "========================================"
 
     # 1. Imagens reais
     for img in dados/reais/*.jpg; do
         ./contar_celulas "$img" "$base/reais/$(basename "$img" .jpg)" \
-            --filtro "$filtro" --resumo "$base/reais.csv"
+            --morfo "$morfo" --filtro "$filtro" --resumo "$base/reais.csv"
     done
 
     # 2. Imagens sintéticas com gabarito, em 4 densidades
     tail -n +2 dados/sinteticas/gabarito.csv | while IFS=, read -r nome densidade celulas gabarito; do
         ./contar_celulas "dados/sinteticas/$nome" "$base/sinteticas/${nome%.png}" \
-            --filtro "$filtro" --gt "$gabarito" --resumo "$base/sinteticas.csv"
+            --morfo "$morfo" --filtro "$filtro" --gt "$gabarito" --resumo "$base/sinteticas.csv"
     done
 
     # 3. Desempenho: a mesma imagem redimensionada para 4 larguras
     for w in 512 1024 2048 4096; do
         ./contar_celulas dados/sinteticas/alta_1.png "$base/escala/largura_$w" \
-            --filtro "$filtro" --escala "$w" --resumo "$base/escala.csv"
+            --morfo "$morfo" --filtro "$filtro" --escala "$w" --resumo "$base/escala.csv"
     done
 
     # 4. Tabelas do filtro
